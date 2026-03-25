@@ -1,5 +1,5 @@
 import frappe
-from frappe.utils import flt
+from frappe.utils import flt, getdate, get_first_day, get_last_day
 
 @frappe.whitelist()
 def get_customer_gl_summary(customer=None):
@@ -23,6 +23,72 @@ def get_customer_gl_summary(customer=None):
     total_payments = flt(gl_aggregates[0].total_payments) if gl_aggregates and gl_aggregates[0] else 0.0
     current_balance = flt(gl_aggregates[0].balance) if gl_aggregates and gl_aggregates[0] else 0.0
     return {"total_invoices": total_invoices, "total_payments": total_payments, "current_balance": current_balance, "gl_entries": gl_entries}
+
+@frappe.whitelist()
+def get_monthly_sales_report(month=None, year=None):
+    """Get sales summary for a given month (defaults to current month).
+    Returns total sales amount, count of invoices, top customers, and top items."""
+    today = getdate()
+    month = int(month) if month else today.month
+    year = int(year) if year else today.year
+
+    from datetime import date
+    first_day = get_first_day(date(year, month, 1))
+    last_day = get_last_day(date(year, month, 1))
+
+    # Total sales and invoice count
+    totals = frappe.db.sql("""
+        SELECT COUNT(name) as invoice_count, IFNULL(SUM(grand_total), 0) as total_sales,
+            IFNULL(SUM(net_total), 0) as net_sales, IFNULL(SUM(total_taxes_and_charges), 0) as total_tax
+        FROM `tabSales Invoice`
+        WHERE docstatus = 1 AND posting_date BETWEEN %s AND %s
+    """, (first_day, last_day), as_dict=True)
+
+    # Top customers
+    top_customers = frappe.db.sql("""
+        SELECT customer, customer_name, COUNT(name) as invoice_count,
+            SUM(grand_total) as total_amount
+        FROM `tabSales Invoice`
+        WHERE docstatus = 1 AND posting_date BETWEEN %s AND %s
+        GROUP BY customer, customer_name
+        ORDER BY total_amount DESC
+        LIMIT 10
+    """, (first_day, last_day), as_dict=True)
+
+    # Top items
+    top_items = frappe.db.sql("""
+        SELECT sii.item_code, sii.item_name, SUM(sii.qty) as total_qty,
+            SUM(sii.amount) as total_amount
+        FROM `tabSales Invoice Item` sii
+        INNER JOIN `tabSales Invoice` si ON sii.parent = si.name
+        WHERE si.docstatus = 1 AND si.posting_date BETWEEN %s AND %s
+        GROUP BY sii.item_code, sii.item_name
+        ORDER BY total_amount DESC
+        LIMIT 10
+    """, (first_day, last_day), as_dict=True)
+
+    # Daily sales breakdown
+    daily_sales = frappe.db.sql("""
+        SELECT posting_date, COUNT(name) as invoice_count, SUM(grand_total) as total_amount
+        FROM `tabSales Invoice`
+        WHERE docstatus = 1 AND posting_date BETWEEN %s AND %s
+        GROUP BY posting_date
+        ORDER BY posting_date
+    """, (first_day, last_day), as_dict=True)
+
+    return {
+        "month": month,
+        "year": year,
+        "from_date": str(first_day),
+        "to_date": str(last_day),
+        "invoice_count": totals[0].invoice_count if totals else 0,
+        "total_sales": flt(totals[0].total_sales) if totals else 0.0,
+        "net_sales": flt(totals[0].net_sales) if totals else 0.0,
+        "total_tax": flt(totals[0].total_tax) if totals else 0.0,
+        "top_customers": top_customers,
+        "top_items": top_items,
+        "daily_sales": daily_sales
+    }
 
 @frappe.whitelist()
 def get_material_request_available_qty(material_request=None, current_doc=None):
